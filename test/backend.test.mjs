@@ -171,7 +171,7 @@ test('native input waits for its real receipt beyond five seconds and propagates
   const session = await isolated.call('create', { owner: 'test', host: 'test.invalid', username: 'test', password: '' }, { caller: null, views: [] });
   const controller = new AbortController(), deadline = Date.now() + 300000;
   let settled = false;
-  const pending = isolated.tools.input({ profile_id: 'test', actions: [{ type: 'text', text: 'Delayed text' }] }, { signal: controller.signal, deadline });
+  const pending = isolated.tools.input({ profile_id: 'test', screenshot_delay_ms: 0, actions: [{ type: 'text', text: 'Delayed text' }] }, { signal: controller.signal, deadline });
   void pending.then(() => { settled = true });
   const request = commands.at(-1);
   assert.equal(request.deadline_ms, deadline);

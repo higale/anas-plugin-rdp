@@ -623,6 +623,52 @@ function connectedServer(value: unknown): Session {
   if (!session) throw new Error('RDP_NOT_CONNECTED');
   return session;
 }
+type Content = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string };
+async function capture(session: Session, includeCursor: boolean, signal: AbortSignal): Promise<Content[]> {
+  if (session.closed || session.state !== 'connected') throw new Error('RDP_NOT_CONNECTED');
+  const result = await command(session, 'screenshot', { includeCursor }, signal);
+  signal.throwIfAborted();
+  if (session.closed || session.state !== 'connected') throw new Error('RDP_NOT_CONNECTED');
+  return result as Content[];
+}
+async function inputScreenshot(session: Session, receipt: Record<string, unknown>, delay: number, { signal, deadline }: ToolContext) {
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.reason);
+  const changed = () => {
+    if (stopping || session.closed || session.state !== 'connected') controller.abort(new Error('RDP_NOT_CONNECTED'));
+  };
+  const timeout = setTimeout(() => controller.abort(new Error('RDP_SCREENSHOT_TIMEOUT')), Math.max(0, deadline - Date.now()));
+  signal.addEventListener('abort', abort, { once: true });
+  session.changed.add(changed);
+  try {
+    if (signal.aborted) abort();
+    changed();
+    controller.signal.throwIfAborted();
+    if (deadline - Date.now() <= delay) throw new Error('RDP_SCREENSHOT_TIMEOUT');
+    await new Promise<void>((resolve, reject) => {
+      const finish = () => { controller.signal.removeEventListener('abort', cancel); resolve(); };
+      const timer = setTimeout(finish, delay);
+      const cancel = () => { clearTimeout(timer); reject(controller.signal.reason); };
+      controller.signal.addEventListener('abort', cancel, { once: true });
+    });
+    controller.signal.throwIfAborted();
+    if (Date.now() >= deadline) throw new Error('RDP_SCREENSHOT_TIMEOUT');
+    // Keep the selected Session: resolving profile_id again could capture a replacement connection.
+    const content = await capture(session, true, controller.signal);
+    if (Date.now() >= deadline) throw new Error('RDP_SCREENSHOT_TIMEOUT');
+    const info = content.find(block => block.type === 'text');
+    const image = content.find(block => block.type === 'image');
+    if (!info || !image || image.mimeType !== 'image/png') throw new Error('Invalid screenshot result.');
+    return [{ type: 'text' as const, text: JSON.stringify({ ...receipt, screenshot: record(JSON.parse(info.text)) }) }, image];
+  } catch (error) {
+    // Input has a confirmed receipt. A failed observation must never invite replaying it.
+    return { ...receipt, screenshot_error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener('abort', abort);
+    session.changed.delete(changed);
+  }
+}
 // The same resources used by pages; model tools do not create a page identity.
 export const tools = {
   control: controlServer,
@@ -635,7 +681,8 @@ export const tools = {
     const ids = new Set([...saved.map(profile => profile.id), ...[...sessions.values()].map(session => session.owner), ...views.map(view => view.instanceId).filter(id => id !== 'main')]);
     return [...ids].map(id => serverStatus(id, saved, views));
   },
-  async input(args: unknown, { signal, deadline }: ToolContext) {
+  async input(args: unknown, ctx: ToolContext) {
+    const { signal, deadline } = ctx;
     signal.throwIfAborted();
     const input = record(args);
     if (!Array.isArray(input.actions) || !input.actions.length || input.actions.length > 64 ||
@@ -647,12 +694,16 @@ export const tools = {
     }
     const interval = input.interval_ms === undefined ? 50 : input.interval_ms;
     if (typeof interval !== 'number' || !Number.isInteger(interval) || interval < 0 || interval > 1000) throw new Error('RDP_INVALID_INPUT');
-    if (!Number.isSafeInteger(deadline) || deadline <= Date.now()) throw new Error('RDP_INPUT_TIMEOUT');
+    const screenshotDelay = input.screenshot_delay_ms === undefined ? 500 : input.screenshot_delay_ms;
+    if (typeof screenshotDelay !== 'number' || !Number.isInteger(screenshotDelay) || screenshotDelay < 0 || screenshotDelay > 5000) throw new Error('RDP_INVALID_INPUT');
+    if (!Number.isSafeInteger(deadline) || deadline - screenshotDelay <= Date.now()) throw new Error('RDP_INPUT_TIMEOUT');
     // Once dispatched, finish the explicitly requested sequence even if the caller cancels.
-    // The helper enforces the same execution deadline and acknowledges partial failure.
+    // Reserve the observation delay within the original deadline; cancellation does not shorten it.
     // Never drop the receipt merely because a local waiting timer elapsed.
     const session = connectedServer(input.profile_id);
-    return command(session, 'input', { actions: input.actions, interval_ms: interval, deadline_ms: deadline });
+    const receipt = record(await command(session, 'input', { actions: input.actions, interval_ms: interval, deadline_ms: deadline - screenshotDelay }));
+    if (screenshotDelay === 0) return receipt;
+    return inputScreenshot(session, receipt, screenshotDelay, ctx);
   },
   async screenshot(args: unknown, { signal }: ToolContext) {
     signal.throwIfAborted();
@@ -660,10 +711,9 @@ export const tools = {
     if (input.include_cursor !== undefined && typeof input.include_cursor !== 'boolean') throw new Error('Invalid cursor setting.');
     if (input.save !== undefined && typeof input.save !== 'boolean') throw new Error('Invalid screenshot save setting.');
     const session = connectedServer(input.profile_id);
-    const result = await command(session, 'screenshot', { includeCursor: input.include_cursor ?? true }, signal);
-    signal.throwIfAborted();
+    const result = await capture(session, (input.include_cursor ?? true) as boolean, signal);
     if (!input.save) return result;
-    const content = result as Array<{ type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string }>;
+    const content = result;
     const info = content.find(block => block.type === 'text');
     const image = content.find(block => block.type === 'image');
     if (!info || !image || image.mimeType !== 'image/png') throw new Error('Invalid screenshot result.');

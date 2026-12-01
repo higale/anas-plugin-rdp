@@ -1,6 +1,6 @@
 {
   "name": "anas-plugin-rdp",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "private": true,
   "type": "module",
   "engines": {
@@ -15,10 +15,11 @@
     "test:download": "node scripts/test-download.mjs",
     "test:clipboard": "node scripts/test-clipboard.mjs",
     "test:live": "node scripts/test-native-session.mjs",
-    "test": "node --test test/backend.test.mjs test/profiles.test.mjs test/server-state.test.mjs",
+    "test": "node --test test/backend.test.mjs test/input.test.mjs test/profiles.test.mjs test/server-state.test.mjs",
     "test:ui": "node --test test/ui.test.mjs test/desktop.test.mjs test/adaptive-resolution.test.mjs test/tooltip.test.mjs",
     "test:cursor": "node scripts/test-cursor.mjs",
     "test:host": "node scripts/test-host.mjs",
+    "test:input-host": "node scripts/test-host.mjs --tools-only",
     "test:languages": "node scripts/test-languages.mjs",
     "test:home": "node scripts/test-home.mjs",
     "test:session-tools": "node scripts/test-session-tools.mjs",

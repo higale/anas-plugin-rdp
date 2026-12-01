@@ -31,7 +31,7 @@ let views = [], viewsChanged, session, profile, saved = false, fixtureOpened = f
 const host = { openView: async () => {}, moveView: async () => {}, closeView: async () => {}, getViews: async () => views, onViewsChanged: listener => { viewsChanged = listener; return () => { viewsChanged = undefined; }; } };
 const context = () => ({ host, signal: new AbortController().signal, deadline: Date.now() + 45000 });
 const call = (method, params) => backend.call(method, params, { caller: null, views });
-const input = (actions, interval_ms = 80) => backend.tools.input({ profile_id: profile.id, actions, interval_ms }, context());
+const input = (actions, interval_ms = 80) => backend.tools.input({ profile_id: profile.id, actions, interval_ms, screenshot_delay_ms: 0 }, context());
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(predicate, label, timeout = 20000) {
   const deadline = Date.now() + timeout;

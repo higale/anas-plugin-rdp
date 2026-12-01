@@ -45,7 +45,7 @@ try {
   if (process.platform === 'darwin') execFileSync('codesign', ['--force', '--sign', '-', join(native, binary)], { stdio: 'ignore' });
   await appendFile(join(pkg, 'backend.cjs'), `
 const downloadTestCall = module.exports.call;
-module.exports = { ...module.exports, call: (method, params, context) => method === 'test.input' ? module.exports.tools.input(params, { ...context, deadline: Date.now() + 120000 }) : downloadTestCall(method, params, context) };
+module.exports = { ...module.exports, call: (method, params, context) => method === 'test.input' ? module.exports.tools.input({ ...params, screenshot_delay_ms: 0 }, { ...context, deadline: Date.now() + 120000 }) : downloadTestCall(method, params, context) };
 `);
   await writeFile(join(pkg, 'PLUGIN.json'), JSON.stringify({ ...JSON.parse(await readFile(join(root, 'dist/PLUGIN.json'), 'utf8')),
     tools: JSON.parse(await readFile(join(root, 'tools.json'), 'utf8')) }));

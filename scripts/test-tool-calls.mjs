@@ -14,6 +14,11 @@ export async function verifyToolCalls(page, sessionId, profiles, backend, readIn
   let stopInput = false, serverId = 'model-tool-test', expectReconnect = false;
   let savedImagePath;
   const errors = [];
+  const completions = new Map();
+  const waitFinished = async (label, after, timeout = 45000) => {
+    await expect.poll(() => completions.get(label)?.sequence ?? 0, { timeout }).toBeGreaterThan(after);
+    await expect(page.getByText(completions.get(label).text, { exact: true })).toBeVisible({ timeout });
+  };
   const server = createServer((request, response) => {
     void (async () => {
       let body = '';
@@ -42,8 +47,8 @@ export async function verifyToolCalls(page, sessionId, profiles, backend, readIn
       if (result && mode === 'lock_ui') { const data = JSON.parse(last.content); assert.equal(data.ok, true); assert.equal(data.session_id, sessionId); assert.equal(data.ui_locked, toolLocked); }
       if (result && mode === 'reset_input') { const data = JSON.parse(last.content); assert.equal(data.applied.reset_input.accepted, true); assert.equal(data.applied.reset_input.toggle_flags, 0); }
       if (result && mode === 'input' && !stopInput) {
-        const data = JSON.parse(last.content);
         if (backgroundInput) {
+          const data = JSON.parse(last.content);
           assert.ok(data.call_id, 'Long input must return a managed call ID.');
           if (backgroundCallId) assert.equal(data.call_id, backgroundCallId);
           backgroundCallId = data.call_id;
@@ -53,7 +58,15 @@ export async function verifyToolCalls(page, sessionId, profiles, backend, readIn
             assert.equal(data.outcome.ok, true);
             backgroundCompleted = true;
           }
-        } else assert.equal(data.accepted, true);
+        } else {
+          const messages = input.messages.slice().reverse();
+          const receipt = messages.flatMap(message => typeof message.content === 'string' ? [message.content]
+            : Array.isArray(message.content) ? message.content.filter(block => block.type === 'text').map(block => block.text) : [])
+            .map(text => { try { return JSON.parse(text); } catch { return null; } }).find(value => value?.accepted && value?.screenshot);
+          assert.ok(receipt, 'Input receipt and automatic screenshot metadata must reach the model together.');
+          assert.equal(receipt.screenshot.coordinate_system, 'desktop_pixels');
+          assert.ok(Array.isArray(last.content) && last.content.some(block => block.type === 'image_url'), 'Input must supply its image without a second screenshot tool call.');
+        }
       }
       if (result && mode === 'foreground') {
         const data = JSON.parse(last.content);
@@ -76,19 +89,22 @@ export async function verifyToolCalls(page, sessionId, profiles, backend, readIn
       const name = input.tools.find(tool => tool.function.name === (backgroundCallId ? 'wait_call' : `plugin__rdp__${['foreground','background','closed','lock_ui','reset_input'].includes(mode) ? 'control' : mode}`))?.function.name;
       assert.ok(name, 'The selected RDP tool must reach the model.');
       const args = backgroundCallId ? { summary: 'Wait for the original RDP input', call_id: backgroundCallId, timeout: 30 }
-        : backgroundInput || stopInput ? { profile_id: serverId, interval_ms: 1000, actions: Array.from({length:12}, (_, n) => ({type:'move',x:45+n,y:45})) }
+        : backgroundInput || stopInput ? { profile_id: serverId, screenshot_delay_ms: 0, actions: [{type:'move',x:45,y:45},{type:'delay',ms:11000},{type:'move',x:56,y:45}] }
         : mode === 'background' ? { profile_id: profile.id, state: 'background' }
         : mode === 'lock_ui' ? { profile_id: serverId, ui_locked: toolLocked }
         : mode === 'input' ? cancelInput
           ? { profile_id: serverId, interval_ms: 1000, actions: Array.from({length:5}, (_, n) => ({type:'move',x:45+n,y:45})) }
-          : { profile_id: serverId, actions: [{type:'move',x:45,y:45},{type:'key',code:42,down:true}] }
+          : { profile_id: serverId, actions: [{type:'move',x:45,y:45},{type:'delay',ms:200},{type:'key',code:42,down:true}] }
         : mode === 'foreground' ? { profile_id: serverId, state: 'foreground', location: showLocation }
         : mode === 'closed' ? { profile_id: serverId, state: 'closed' } : mode === 'reset_input' ? { profile_id: serverId, reset_input: true } : mode === 'screenshot' ? { profile_id: serverId, save: true } : {};
       const calls = again ? [{ id: `rdp-${sequence}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] : undefined;
+      const label = `RDP_${mode}_${mode === 'background' ? profile.id : ''}_FINISHED`;
+      const completedText = `${label}_${sequence}`;
+      if (!calls) completions.set(label, { sequence, text: completedText });
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ id: `response-${sequence}`, object: 'chat.completion', created: 1, model: input.model,
         choices: [{ index: 0, finish_reason: calls ? 'tool_calls' : 'stop', message: { role: 'assistant',
-          content: calls ? null : `RDP_${mode}_${mode === 'background' ? profile.id : ''}_FINISHED${mode === 'screenshot' ? `\n\n![Saved remote desktop](<${savedImagePath}>)` : ''}`, ...(calls ? { tool_calls: calls } : {}) } }],
+          content: calls ? null : `${completedText}${mode === 'screenshot' ? `\n\n![Saved remote desktop](<${savedImagePath}>)` : ''}`, ...(calls ? { tool_calls: calls } : {}) } }],
         usage: { prompt_tokens: 50, completion_tokens: 20, total_tokens: 70 } }));
     })().catch(() => { errors.push('Local model verification failed.'); response.writeHead(500); response.end(); });
   });
@@ -116,9 +132,10 @@ export async function verifyToolCalls(page, sessionId, profiles, backend, readIn
     await page.locator('[data-agent-composer-input]').waitFor({ timeout: 45000 });
     assert.equal(await page.locator('iframe').count(), 0);
     for (mode of ['list', 'lock_ui', 'screenshot', 'input', 'reset_input']) {
+      const after = responseCount;
       await page.locator('[data-agent-composer-input]').fill(`Verify RDP tool ${mode}.`);
       await page.getByRole('button', { name: 'Send', exact: true }).click();
-      await expect(page.getByText(`RDP_${mode}_${mode === 'background' ? profile.id : ''}_FINISHED`, { exact: true })).toBeVisible({ timeout: 35000 });
+      await waitFinished(`RDP_${mode}_${mode === 'background' ? profile.id : ''}_FINISHED`, after, 35000);
       if (mode === 'screenshot') {
         const savedImage = page.getByRole('img', { name: 'Saved remote desktop', exact: true });
         await expect(savedImage).toBeVisible();
@@ -146,10 +163,10 @@ export async function verifyToolCalls(page, sessionId, profiles, backend, readIn
     cancelInput = false;
     backgroundInput = true;
     const longEventCount = (await readInputEvents()).length;
-    const inputMessages = await page.getByText('RDP_input__FINISHED', { exact: true }).count();
+    const inputMessages = responseCount;
     await page.locator('[data-agent-composer-input]').fill('Run the eleven-second input and wait for the same background call.');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect(page.getByText('RDP_input__FINISHED', { exact: true })).toHaveCount(inputMessages + 1, { timeout: 45000 });
+    await waitFinished('RDP_input__FINISHED', inputMessages);
     assert.equal(backgroundObserved, true);
     assert.equal(backgroundCompleted, true);
     const longEvents = (await readInputEvents()).slice(longEventCount);
@@ -157,11 +174,12 @@ export async function verifyToolCalls(page, sessionId, profiles, backend, readIn
     assert.ok(longEvents[1].at - longEvents[0].at >= 11000);
     backgroundInput = false; backgroundCallId = undefined;
     mode = 'foreground';
-    let panelId, shown = 0;
+    let panelId;
     for (showLocation of ['sidebar', 'window', 'window', 'sidebar']) {
+      const after = responseCount;
       await page.locator('[data-agent-composer-input]').fill('Show the same desktop in ' + showLocation);
       await page.getByRole('button', { name: 'Send', exact: true }).click();
-      await expect(page.getByText('RDP_foreground__FINISHED', { exact: true })).toHaveCount(++shown, { timeout: 45000 });
+      await waitFinished('RDP_foreground__FINISHED', after);
       const views = await page.evaluate(() => gale.panels.list());
       const desktops = views.filter(view => view.content.kind === 'plugin' && view.content.pluginId === 'rdp');
       assert.equal(desktops.length, 1);
@@ -173,37 +191,40 @@ export async function verifyToolCalls(page, sessionId, profiles, backend, readIn
     }
     await page.evaluate(id => gale.panels.close(id), panelId);
     mode = 'lock_ui'; toolLocked = false;
+    const unlockAfter = responseCount;
     await page.locator('[data-agent-composer-input]').fill('Unlock local input for the existing session.');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect(page.getByText('RDP_lock_ui__FINISHED', { exact: true })).toHaveCount(2, { timeout: 35000 });
+    await waitFinished('RDP_lock_ui__FINISHED', unlockAfter, 35000);
     mode = 'closed';
+    const closeAfter = responseCount;
     await page.locator('[data-agent-composer-input]').fill('Disconnect the test session.');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect(page.getByText('RDP_closed__FINISHED', { exact: true })).toBeVisible({ timeout: 35000 });
+    await waitFinished('RDP_closed__FINISHED', closeAfter, 35000);
     mode = 'background';
     for (profile of profiles) {
       serverId = profile.id;
       mode = 'background'; connectionStep = 0;
+      const after = responseCount;
       await page.locator('[data-agent-composer-input]').fill('Connect to the saved server and reuse its connection.');
       await page.getByRole('button', { name: 'Send', exact: true }).click();
-      await expect(page.getByText(`RDP_background_${profile.id}_FINISHED`, { exact: true })).toBeVisible({ timeout: 50000 });
+      await waitFinished(`RDP_background_${profile.id}_FINISHED`, after, 50000);
       assert.equal(await page.locator('iframe').count(), 0);
       assert.equal((await backend('find', { owner: profile.id })).id, connectedId, 'Completing a conversation turn must leave the connection intact.');
       mode = 'input'; sessionId = connectedId;
-      const completedInputs = await page.getByText('RDP_input__FINISHED', { exact: true }).count();
+      const completedInputs = responseCount;
       await page.locator('[data-agent-composer-input]').fill('Use the existing connection in the next turn.');
       await page.getByRole('button', { name: 'Send', exact: true }).click();
-      await expect(page.getByText('RDP_input__FINISHED', { exact: true })).toHaveCount(completedInputs + 1, { timeout: 35000 });
+      await waitFinished('RDP_input__FINISHED', completedInputs, 35000);
       assert.equal((await backend('find', { owner: profile.id })).id, connectedId);
       if (profile !== profiles.at(-1)) {
         serverId = profile.id; showLocation = 'window';
         const run = async next => {
           mode = next;
           const label = `RDP_${mode}_${mode === 'background' ? profile.id : ''}_FINISHED`;
-          const before = await page.getByText(label, { exact: true }).count();
+          const before = responseCount;
           await page.locator('[data-agent-composer-input]').fill('Set server state to ' + mode);
           await page.getByRole('button', { name: 'Send', exact: true }).click();
-          await expect(page.getByText(label, { exact: true })).toHaveCount(before + 1, { timeout: 45000 });
+          await waitFinished(label, before);
         };
         await run('foreground');
         const desktopId = (await page.evaluate(() => gale.panels.list())).find(view => view.content.instanceId === serverId).viewId;
@@ -238,11 +259,30 @@ export async function verifyToolCalls(page, sessionId, profiles, backend, readIn
     }
     assert.equal(imageObserved, true);
     assert.deepEqual(errors, []);
-    const persistedImage = await page.evaluate(async () => {
-      const [thread] = await gale.agent.threads.list();
-      return JSON.stringify(await gale.agent.threads.get(thread.id)).includes('iVBORw0KGgo');
+    const persistedImages = await page.evaluate(async () => {
+      const api = gale.agent;
+      const [thread] = await api.threads.list();
+      const snapshot = await api.threads.get(thread.id);
+      const tools = (await Promise.all(snapshot.activities.map(async activity => {
+        const input = { threadId: thread.id, runId: activity.runId, requestId: crypto.randomUUID() };
+        const directory = await api.activities.directory(input);
+        const groups = await Promise.all(directory.items.filter(item => item.type === 'process').map(group =>
+          api.activities.directory({ ...input, parentId: group.key, requestId: crypto.randomUUID() })));
+        return [...directory.items, ...groups.flatMap(group => group.items)]
+          .flatMap(item => item.type === 'entry' && item.item.type === 'tool' ? [item.item.tool] : []);
+      }))).flat();
+      const persisted = {};
+      for (const name of ['plugin__rdp__input', 'plugin__rdp__screenshot']) {
+        persisted[name] = false;
+        for (const tool of tools.filter(tool => tool.call.name === name)) {
+          const output = await api.activities.detail({ ...tool.detail, field: 'output' });
+          if (JSON.stringify(output).includes('iVBORw0KGgo')) { persisted[name] = true; break; }
+        }
+      }
+      return persisted;
     });
-    assert.equal(persistedImage, true, 'The ordinary conversation history must retain the screenshot.');
+    assert.equal(persistedImages.plugin__rdp__input, true, 'History must retain the automatic input screenshot.');
+    assert.equal(persistedImages.plugin__rdp__screenshot, true, 'History must retain standalone screenshots.');
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

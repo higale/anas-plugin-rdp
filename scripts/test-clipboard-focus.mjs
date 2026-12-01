@@ -31,7 +31,7 @@ try {
   await appendFile(join(pkg, 'backend.cjs'), `
 const proofBackend = module.exports;
 module.exports = { ...proofBackend, call: (method, params, context) => method === 'proof.input'
-  ? proofBackend.tools.input(params, { ...context, deadline: Date.now() + 45000 })
+  ? proofBackend.tools.input({ ...params, screenshot_delay_ms: 0 }, { ...context, deadline: Date.now() + 45000 })
   : proofBackend.call(method, params, context) };
 `);
   await mkdir(join(directory, 'documents'));

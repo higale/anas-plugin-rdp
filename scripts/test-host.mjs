@@ -9,6 +9,7 @@ import { homedir, tmpdir } from 'node:os';
 import { verifyToolCalls } from './test-tool-calls.mjs';
 
 const root = process.cwd(), host = resolve(root, '../Anas');
+const toolsOnly = process.argv.includes('--tools-only');
 const require = createRequire(join(host, 'package.json'));
 const { _electron: electron } = require('playwright');
 const { expect } = require('playwright/test');
@@ -44,7 +45,8 @@ module.exports.tools.input = async (params, context) => {
   record({ event: 'started' });
   try {
     const result = await originalInput(params, context);
-    record({ event: 'completed', accepted: result.accepted });
+    const receipt = Array.isArray(result) ? JSON.parse(result.find(block => block.type === 'text').text) : result;
+    record({ event: 'completed', accepted: receipt.accepted });
     return result;
   } catch (error) {
     record({ event: 'failed', error: String(error.message) });
@@ -75,208 +77,213 @@ module.exports.tools.input = async (params, context) => {
   await app.evaluate(({ dialog }, file) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] }); }, join(pkg, 'PLUGIN.json'));
   await main.evaluate(() => gale.plugins.install());
   const backend = (method, params) => main.evaluate(({ method, params }) => gale.plugins.invoke('rdp', 'backend.call', { method, params, concurrent: method.startsWith('server.') }), { method, params });
-  phase = 'connect';
-  const profile = await backend('profiles.save', { ...config, name: 'Handoff verification', clipboardSupport: true, passwordAction: 'set', openMode: 'sidebar' });
   await backend('trusts.save', { host: config.host, port: config.port ?? 3389, sha256: pin });
-  await backend('profiles.launch', { id: profile.id, revision: profile.revision });
-  await main.evaluate(id => gale.plugins.invoke('rdp', 'host.openView', { instanceId: id, location: 'sidebar', title: 'Handoff verification' }), profile.id);
-  const frameIn = page => page.frames().find(frame => frame.url().startsWith('anas-plugin://rdp/'));
-  let frame = frameIn(main);
-  await expect(frame.locator('#status')).toHaveText('Connected', { timeout: 40000 });
-  const original = await backend('find', { owner: profile.id });
-  assert.ok(original);
-  const view = (await main.evaluate(() => gale.panels.list())).find(item => item.content.kind === 'plugin' && item.content.instanceId === profile.id);
-  const colors = async page => {
-    await expect.poll(() => frameIn(page).locator('canvas').evaluate(canvas => {
-      const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-      const values = new Set(); for (let i = 0; i < pixels.length; i += 400) values.add(pixels[i] + ',' + pixels[i + 1] + ',' + pixels[i + 2]); return values.size;
-    }), { timeout: 15000 }).toBeGreaterThan(4);
-  };
-  const cursorProof = async (page, location) => {
-    const cursor = frameIn(page).locator('.remote-cursor-layer img');
-    await expect(cursor).toBeVisible();
-    await expect.poll(() => cursor.evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
-    const clip = await cursor.boundingBox();
-    const visible = await page.screenshot({ clip, path: join(root, `tmp/host-proof/cursor-${location}.png`) });
-    await cursor.evaluate(image => { image.style.opacity = '0'; });
-    const hidden = await page.screenshot({ clip });
-    await cursor.evaluate(image => { image.style.opacity = ''; });
-    assert.notDeepEqual(visible, hidden, 'Cursor must paint over the desktop at its scaled position');
-  };
-  await colors(main);
-  await app.evaluate(({ app }) => app.focus({ steal: true }));
-  await main.bringToFront();
-  await expect(frame.locator('#clipboard')).toHaveAttribute('aria-pressed', 'false');
-  // Readiness is exposed by the protocol snapshot; one click must succeed.
-  await expect(frame.locator('#clipboard')).toBeEnabled({ timeout: 10000 });
-  await frame.locator('#clipboard').click();
-  await expect(frame.locator('#clipboard')).toHaveAttribute('aria-pressed', 'true');
-  await expect(frame.locator('#ui-lock')).toHaveAttribute('aria-pressed', 'false');
-  await expect(frame.getByRole('button', {name:'Reset input',exact:true})).toBeEnabled();
-  await frame.getByRole('button', {name:'Reset input',exact:true}).click();
-  await frame.locator('canvas').evaluate(canvas => {
-    const bounds = canvas.getBoundingClientRect();
-    canvas.dispatchEvent(new PointerEvent('pointermove', { clientX: bounds.x + bounds.width / 2, clientY: bounds.y + bounds.height / 2 }));
-  });
-  await frame.locator('#ui-lock').click();
-  await expect(frame.locator('#ui-lock')).toHaveAttribute('aria-pressed', 'true');
-  await cursorProof(main, 'sidebar');
-  for (const theme of ['light', 'dark']) {
-    await main.evaluate(theme => gale.config.updateSettings({ theme }), theme);
-    await expect.poll(() => frame.evaluate(() => anas.getInfo().then(info => info.theme))).toBe(theme);
-    // The plugin refreshes appearance every five seconds; allow the next poll
-    // and its IPC to complete instead of racing the default five-second timeout.
-    await expect(frame.locator('html')).toHaveAttribute('data-theme', theme, { timeout: 15000 });
-    const button = frame.locator('#ui-lock');
-    const visible = await button.screenshot();
-    await button.locator('.action-icon').evaluate(icon => { icon.style.opacity = '0'; });
-    const hidden = await button.screenshot();
-    await button.locator('.action-icon').evaluate(icon => { icon.style.opacity = ''; });
-    assert.notDeepEqual(visible, hidden, 'Sidebar package icon must paint in both themes');
-    await frame.locator('#connection-header').screenshot({ path: join(root, `tmp/host-proof/icons-sidebar-${theme}.png`) });
-  }
-  await frame.locator('#connection-header').screenshot({ path: join(root, 'tmp/host-proof/lock-sidebar.png') });
-  phase = 'transfer';
-  for (let round = 0; round < 3; round++) {
-    phase = `transfer round ${round + 1}`;
-    await main.evaluate(id => gale.panels.move(id, 'window'), view.viewId);
-    const target = app.context().pages().find(page => page.url().includes('panel-window.html'));
-    await colors(target);
-    if (round === 0) await cursorProof(target, 'window');
-    await expect(target.getByRole('button', { name: 'Disable clipboard sync', pressed: true })).toBeVisible();
-    await expect(target.getByRole('button', { name: 'Local input locked — click to unlock', pressed: true })).toBeVisible();
-    const lockButton = target.getByRole('button', { name: 'Local input locked — click to unlock', pressed: true });
-    await expect(lockButton.locator('img')).toHaveAttribute('src', /\/_anas\/icon\/assets\/lock.svg$/);
-    await expect.poll(() => lockButton.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
-    await expect(target.getByRole('button', {name:'Reset input',exact:true})).toBeEnabled();
-    await target.getByRole('button', {name:'Reset input',exact:true}).click();
-    if (round === 0) {
-      await target.locator('.panel-window-titlebar').screenshot({ path: join(root, 'tmp/host-proof/lock-window.png') });
-      await target.getByRole('button', { name: 'Local input locked — click to unlock' }).click();
-      await expect(target.getByRole('button', { name: 'Lock local input', pressed: false })).toBeEnabled();
-      phase = 'window fitting';
-      const nativeWindow = await app.browserWindow(target);
-      const geometry = () => frameIn(target).locator('canvas').evaluate(canvas => {
-        const image = canvas.getBoundingClientRect(), viewport = canvas.parentElement.getBoundingClientRect();
-        return { width: image.width, height: image.height, remoteWidth: canvas.width, remoteHeight: canvas.height,
-          availableWidth: viewport.width, availableHeight: viewport.height,
-          centerX: image.x + image.width / 2 - viewport.x - viewport.width / 2,
-          centerY: image.y + image.height / 2 - viewport.y - viewport.height / 2,
-          scroll: canvas.parentElement.scrollWidth > canvas.parentElement.clientWidth || canvas.parentElement.scrollHeight > canvas.parentElement.clientHeight };
-      });
-      const fitting = async () => {
-        const size = await geometry();
-        const scale = Math.min(1, size.availableWidth / size.remoteWidth, size.availableHeight / size.remoteHeight);
-        return Math.abs(size.width - size.remoteWidth * scale) < 1 && Math.abs(size.height - size.remoteHeight * scale) < 1
-          && Math.abs(size.centerX) < 1 && Math.abs(size.centerY) < 1 && !size.scroll;
-      };
-      for (const size of [[700, 450], [1400, 1050]]) {
-        await nativeWindow.evaluate((window, [width, height]) => window.setSize(width, height), size);
-        await expect.poll(fitting).toBe(true);
-        const position = await frameIn(target).evaluate(() => {
-          const canvas = document.querySelector('canvas'), bounds = canvas.getBoundingClientRect();
-          const originalSend = WebSocket.prototype.send;
-          let input;
-          WebSocket.prototype.send = function (data) {
-            const value = typeof data === 'string' ? JSON.parse(data) : null;
-            if (value?.type === 'mouse') { input = value; return; }
-            return originalSend.call(this, data);
-          };
-          try {
-            canvas.dispatchEvent(new PointerEvent('pointermove', { clientX: bounds.x + bounds.width * .75, clientY: bounds.y + bounds.height * .25 }));
-            return { x: input?.x, y: input?.y, expectedX: Math.round(canvas.width * .75), expectedY: Math.round(canvas.height * .25) };
-          } finally { WebSocket.prototype.send = originalSend; }
-        });
-        assert.equal(position.x, position.expectedX);
-        assert.equal(position.y, position.expectedY);
-        await cursorProof(target, `window-${size[0]}`);
-      }
-      const fitWindow = async () => {
-        await target.getByRole('button', { name: 'Fit window to desktop', exact: true }).click();
-        await expect(target.getByRole('button', { name: 'Fit window to desktop', exact: true })).toBeEnabled();
-        await expect.poll(fitting).toBe(true);
-        assert.equal((await backend('find', { owner: profile.id })).id, original.id);
-      };
-      await fitWindow();
-      phase = 'window fitting / maximized';
-      await nativeWindow.evaluate(window => window.maximize());
-      await expect.poll(() => nativeWindow.evaluate(window => window.isMaximized())).toBe(true);
-      await fitWindow();
-      await expect.poll(() => nativeWindow.evaluate(window => window.isMaximized())).toBe(false);
-      phase = 'window fitting / fullscreen';
-      await nativeWindow.evaluate(window => window.setFullScreen(true));
-      await expect.poll(() => nativeWindow.evaluate(window => window.isFullScreen())).toBe(true);
-      await fitWindow();
-      await expect.poll(() => nativeWindow.evaluate(window => window.isFullScreen())).toBe(false);
-      await target.locator('.panel-window-titlebar').screenshot({ path: join(root, 'tmp/host-proof/fit-window.png') });
-      console.log('Window fitting passed: proportional shrink-only display, centered letterboxing, mouse coordinates, repeated fits, maximize/fullscreen restoration, same connection.');
-      await target.getByRole('button', { name: 'Lock local input' }).click();
-      await expect(target.getByRole('button', { name: 'Local input locked — click to unlock', pressed: true })).toBeEnabled();
-    }
-    await expect(target.getByRole('button', { name: 'Disconnect', exact: true })).toBeVisible();
-    await target.bringToFront();
-    await target.mouse.move(0, 0); // Re-enter after recreating a window at the same screen position.
-    await target.getByRole('button', { name: 'Disconnect', exact: true }).hover();
-    await expect(target.getByRole('tooltip')).toHaveText('Disconnect');
-    await colors(target);
-    assert.equal((await backend('find', { owner: profile.id })).id, original.id);
-    await target.evaluate(() => { void panelWindow.moveToSidebar(); });
-    await expect.poll(() => target.isClosed()).toBe(true);
+  let foreground;
+  if (!toolsOnly) {
+    phase = 'connect';
+    const profile = await backend('profiles.save', { ...config, name: 'Handoff verification', clipboardSupport: true, passwordAction: 'set', openMode: 'sidebar' });
+    await backend('profiles.launch', { id: profile.id, revision: profile.revision });
+    await main.evaluate(id => gale.plugins.invoke('rdp', 'host.openView', { instanceId: id, location: 'sidebar', title: 'Handoff verification' }), profile.id);
+    const frameIn = page => page.frames().find(frame => frame.url().startsWith('anas-plugin://rdp/'));
+    let frame = frameIn(main);
+    await expect(frame.locator('#status')).toHaveText('Connected', { timeout: 40000 });
+    const original = await backend('find', { owner: profile.id });
+    assert.ok(original);
+    const view = (await main.evaluate(() => gale.panels.list())).find(item => item.content.kind === 'plugin' && item.content.instanceId === profile.id);
+    const colors = async page => {
+      await expect.poll(() => frameIn(page).locator('canvas').evaluate(canvas => {
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        const values = new Set(); for (let i = 0; i < pixels.length; i += 400) values.add(pixels[i] + ',' + pixels[i + 1] + ',' + pixels[i + 2]); return values.size;
+      }), { timeout: 15000 }).toBeGreaterThan(4);
+    };
+    const cursorProof = async (page, location) => {
+      const cursor = frameIn(page).locator('.remote-cursor-layer img');
+      await expect(cursor).toBeVisible();
+      await expect.poll(() => cursor.evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
+      const clip = await cursor.boundingBox();
+      const visible = await page.screenshot({ clip, path: join(root, `tmp/host-proof/cursor-${location}.png`) });
+      await cursor.evaluate(image => { image.style.opacity = '0'; });
+      const hidden = await page.screenshot({ clip });
+      await cursor.evaluate(image => { image.style.opacity = ''; });
+      assert.notDeepEqual(visible, hidden, 'Cursor must paint over the desktop at its scaled position');
+    };
     await colors(main);
+    await app.evaluate(({ app }) => app.focus({ steal: true }));
+    await main.bringToFront();
+    await expect(frame.locator('#clipboard')).toHaveAttribute('aria-pressed', 'false');
+    // Readiness is exposed by the protocol snapshot; one click must succeed.
+    await expect(frame.locator('#clipboard')).toBeEnabled({ timeout: 10000 });
+    await frame.locator('#clipboard').click();
+    await expect(frame.locator('#clipboard')).toHaveAttribute('aria-pressed', 'true');
+    await expect(frame.locator('#ui-lock')).toHaveAttribute('aria-pressed', 'false');
+    await expect(frame.getByRole('button', {name:'Reset input',exact:true})).toBeEnabled();
+    await frame.getByRole('button', {name:'Reset input',exact:true}).click();
+    await frame.locator('canvas').evaluate(canvas => {
+      const bounds = canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new PointerEvent('pointermove', { clientX: bounds.x + bounds.width / 2, clientY: bounds.y + bounds.height / 2 }));
+    });
+    await frame.locator('#ui-lock').click();
+    await expect(frame.locator('#ui-lock')).toHaveAttribute('aria-pressed', 'true');
+    await cursorProof(main, 'sidebar');
+    for (const theme of ['light', 'dark']) {
+      await main.evaluate(theme => gale.config.updateSettings({ theme }), theme);
+      await expect.poll(() => frame.evaluate(() => anas.getInfo().then(info => info.theme))).toBe(theme);
+      // The plugin refreshes appearance every five seconds; allow the next poll
+      // and its IPC to complete instead of racing the default five-second timeout.
+      await expect(frame.locator('html')).toHaveAttribute('data-theme', theme, { timeout: 15000 });
+      const button = frame.locator('#ui-lock');
+      const visible = await button.screenshot();
+      await button.locator('.action-icon').evaluate(icon => { icon.style.opacity = '0'; });
+      const hidden = await button.screenshot();
+      await button.locator('.action-icon').evaluate(icon => { icon.style.opacity = ''; });
+      assert.notDeepEqual(visible, hidden, 'Sidebar package icon must paint in both themes');
+      await frame.locator('#connection-header').screenshot({ path: join(root, `tmp/host-proof/icons-sidebar-${theme}.png`) });
+    }
+    await frame.locator('#connection-header').screenshot({ path: join(root, 'tmp/host-proof/lock-sidebar.png') });
+    phase = 'transfer';
+    for (let round = 0; round < 3; round++) {
+      phase = `transfer round ${round + 1}`;
+      await main.evaluate(id => gale.panels.move(id, 'window'), view.viewId);
+      const target = app.context().pages().find(page => page.url().includes('panel-window.html'));
+      await colors(target);
+      if (round === 0) await cursorProof(target, 'window');
+      await expect(target.getByRole('button', { name: 'Disable clipboard sync', pressed: true })).toBeVisible();
+      await expect(target.getByRole('button', { name: 'Local input locked — click to unlock', pressed: true })).toBeVisible();
+      const lockButton = target.getByRole('button', { name: 'Local input locked — click to unlock', pressed: true });
+      await expect(lockButton.locator('img')).toHaveAttribute('src', /\/_anas\/icon\/assets\/lock.svg$/);
+      await expect.poll(() => lockButton.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
+      await expect(target.getByRole('button', {name:'Reset input',exact:true})).toBeEnabled();
+      await target.getByRole('button', {name:'Reset input',exact:true}).click();
+      if (round === 0) {
+        await target.locator('.panel-window-titlebar').screenshot({ path: join(root, 'tmp/host-proof/lock-window.png') });
+        await target.getByRole('button', { name: 'Local input locked — click to unlock' }).click();
+        await expect(target.getByRole('button', { name: 'Lock local input', pressed: false })).toBeEnabled();
+        phase = 'window fitting';
+        const nativeWindow = await app.browserWindow(target);
+        const geometry = () => frameIn(target).locator('canvas').evaluate(canvas => {
+          const image = canvas.getBoundingClientRect(), viewport = canvas.parentElement.getBoundingClientRect();
+          return { width: image.width, height: image.height, remoteWidth: canvas.width, remoteHeight: canvas.height,
+            availableWidth: viewport.width, availableHeight: viewport.height,
+            centerX: image.x + image.width / 2 - viewport.x - viewport.width / 2,
+            centerY: image.y + image.height / 2 - viewport.y - viewport.height / 2,
+            scroll: canvas.parentElement.scrollWidth > canvas.parentElement.clientWidth || canvas.parentElement.scrollHeight > canvas.parentElement.clientHeight };
+        });
+        const fitting = async () => {
+          const size = await geometry();
+          const scale = Math.min(1, size.availableWidth / size.remoteWidth, size.availableHeight / size.remoteHeight);
+          return Math.abs(size.width - size.remoteWidth * scale) < 1 && Math.abs(size.height - size.remoteHeight * scale) < 1
+            && Math.abs(size.centerX) < 1 && Math.abs(size.centerY) < 1 && !size.scroll;
+        };
+        for (const size of [[700, 450], [1400, 1050]]) {
+          await nativeWindow.evaluate((window, [width, height]) => window.setSize(width, height), size);
+          await expect.poll(fitting).toBe(true);
+          const position = await frameIn(target).evaluate(() => {
+            const canvas = document.querySelector('canvas'), bounds = canvas.getBoundingClientRect();
+            const originalSend = WebSocket.prototype.send;
+            let input;
+            WebSocket.prototype.send = function (data) {
+              const value = typeof data === 'string' ? JSON.parse(data) : null;
+              if (value?.type === 'mouse') { input = value; return; }
+              return originalSend.call(this, data);
+            };
+            try {
+              canvas.dispatchEvent(new PointerEvent('pointermove', { clientX: bounds.x + bounds.width * .75, clientY: bounds.y + bounds.height * .25 }));
+              return { x: input?.x, y: input?.y, expectedX: Math.round(canvas.width * .75), expectedY: Math.round(canvas.height * .25) };
+            } finally { WebSocket.prototype.send = originalSend; }
+          });
+          assert.equal(position.x, position.expectedX);
+          assert.equal(position.y, position.expectedY);
+          await cursorProof(target, `window-${size[0]}`);
+        }
+        const fitWindow = async () => {
+          await target.getByRole('button', { name: 'Fit window to desktop', exact: true }).click();
+          await expect(target.getByRole('button', { name: 'Fit window to desktop', exact: true })).toBeEnabled();
+          await expect.poll(fitting).toBe(true);
+          assert.equal((await backend('find', { owner: profile.id })).id, original.id);
+        };
+        await fitWindow();
+        phase = 'window fitting / maximized';
+        await nativeWindow.evaluate(window => window.maximize());
+        await expect.poll(() => nativeWindow.evaluate(window => window.isMaximized())).toBe(true);
+        await fitWindow();
+        await expect.poll(() => nativeWindow.evaluate(window => window.isMaximized())).toBe(false);
+        phase = 'window fitting / fullscreen';
+        await nativeWindow.evaluate(window => window.setFullScreen(true));
+        await expect.poll(() => nativeWindow.evaluate(window => window.isFullScreen())).toBe(true);
+        await fitWindow();
+        await expect.poll(() => nativeWindow.evaluate(window => window.isFullScreen())).toBe(false);
+        await target.locator('.panel-window-titlebar').screenshot({ path: join(root, 'tmp/host-proof/fit-window.png') });
+        console.log('Window fitting passed: proportional shrink-only display, centered letterboxing, mouse coordinates, repeated fits, maximize/fullscreen restoration, same connection.');
+        await target.getByRole('button', { name: 'Lock local input' }).click();
+        await expect(target.getByRole('button', { name: 'Local input locked — click to unlock', pressed: true })).toBeEnabled();
+      }
+      await expect(target.getByRole('button', { name: 'Disconnect', exact: true })).toBeVisible();
+      await target.bringToFront();
+      await target.mouse.move(0, 0); // Re-enter after recreating a window at the same screen position.
+      await target.getByRole('button', { name: 'Disconnect', exact: true }).hover();
+      await expect(target.getByRole('tooltip')).toHaveText('Disconnect');
+      await colors(target);
+      assert.equal((await backend('find', { owner: profile.id })).id, original.id);
+      await target.evaluate(() => { void panelWindow.moveToSidebar(); });
+      await expect.poll(() => target.isClosed()).toBe(true);
+      await colors(main);
+    }
+    phase = 'close-and-reattach';
+    await frameIn(main).evaluate(id => { void anas.moveView({ instanceId: id, location: 'window' }); }, profile.id);
+    await expect.poll(() => app.context().pages().some(page => page.url().includes('panel-window.html'))).toBe(true);
+    const lastWindow = app.context().pages().find(page => page.url().includes('panel-window.html'));
+    await expect.poll(() => !!frameIn(lastWindow)).toBe(true);
+    await colors(lastWindow);
+    assert.deepEqual(await backend('profiles.get', { id: profile.id }), profile, 'Opening and moving do not modify the profile or its revision.');
+    await main.evaluate(id => gale.panels.close(id), view.viewId);
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    assert.equal((await backend('find', { owner: profile.id })).id, original.id);
+    const backgroundSession = (await backend('runtime.state', {})).sessions.find(session => session.id === original.id);
+    assert.equal(backgroundSession.profile.openMode, 'sidebar');
+    await main.evaluate(({ id, location }) => gale.plugins.invoke('rdp', 'host.openView', { instanceId: id, location, title: 'Handoff verification' }), { id: profile.id, location: backgroundSession.profile.openMode });
+    await colors(main);
+    await expect(frameIn(main).getByRole('button', { name: 'Local input locked — click to unlock', pressed: true })).toBeVisible();
+    assert.equal((await backend('find', { owner: profile.id })).id, original.id);
+    phase = 'move-after-profile-deletion';
+    const activeProfile = (await backend('profiles.list', {})).find(item => item.id === profile.id);
+    await assert.rejects(backend('profiles.delete', { id: profile.id, revision: activeProfile.revision }), /RDP_PROFILE_ACTIVE/);
+    const profileFile = join(directory, 'data-profile/plugins_data/rdp/profiles.json');
+    const external = JSON.parse(await readFile(profileFile, 'utf8'));
+    external.profiles = external.profiles.filter(item => item.id !== profile.id);
+    await writeFile(profileFile, JSON.stringify(external));
+    const reopened = (await main.evaluate(() => gale.panels.list())).find(item => item.content.instanceId === profile.id);
+    await main.evaluate(id => gale.panels.move(id, 'window'), reopened.viewId);
+    const movedWithoutProfile = app.context().pages().find(page => page.url().includes('panel-window.html'));
+    await colors(movedWithoutProfile);
+    assert.equal((await backend('find', { owner: profile.id })).id, original.id);
+    await movedWithoutProfile.evaluate(() => { void panelWindow.moveToSidebar(); });
+    await expect.poll(() => movedWithoutProfile.isClosed()).toBe(true);
+    await colors(main);
+    assert.equal((await backend('find', { owner: profile.id })).id, original.id);
+    phase = 'disconnect';
+    await frameIn(main).locator('#disconnect').click();
+    await expect.poll(() => backend('find', { owner: profile.id })).toBe(null);
+    await main.evaluate(id => gale.panels.close(id), reopened.viewId);
+    phase = 'foreground-close';
+    foreground = await backend('profiles.save', { ...config, name: 'Foreground close verification', passwordAction: 'set' });
+    await backend('profiles.launch', { id: foreground.id, revision: foreground.revision });
+    await main.evaluate(id => gale.plugins.invoke('rdp', 'host.openView', { instanceId: id, location: 'sidebar' }), foreground.id);
+    await expect.poll(() => !!frameIn(main)).toBe(true);
+    await expect(frameIn(main).locator('#status')).toHaveText('Connected', { timeout: 40000 });
+    const foregroundResource = await backend('find', { owner: foreground.id });
+    await frameIn(main).evaluate(() => { void anas.moveView('window'); });
+    await expect.poll(() => app.context().pages().some(page => page.url().includes('panel-window.html'))).toBe(true);
+    const foregroundWindow = app.context().pages().find(page => page.url().includes('panel-window.html'));
+    await expect.poll(() => !!frameIn(foregroundWindow)).toBe(true);
+    await colors(foregroundWindow);
+    assert.equal((await backend('find', { owner: foreground.id })).id, foregroundResource.id, 'Moving a desktop must preserve its connection.');
+    await (await app.browserWindow(foregroundWindow)).evaluate(window => window.close());
+    await expect.poll(() => foregroundWindow.isClosed()).toBe(true);
+    assert.equal((await backend('find', { owner: foreground.id })).id, foregroundResource.id);
+    await backend('server.close', { profile_id: foreground.id });
+  } else {
+    foreground = await backend('profiles.save', { ...config, name: 'Model foreground verification', passwordAction: 'set' });
   }
-  phase = 'close-and-reattach';
-  await frameIn(main).evaluate(id => { void anas.moveView({ instanceId: id, location: 'window' }); }, profile.id);
-  await expect.poll(() => app.context().pages().some(page => page.url().includes('panel-window.html'))).toBe(true);
-  const lastWindow = app.context().pages().find(page => page.url().includes('panel-window.html'));
-  await expect.poll(() => !!frameIn(lastWindow)).toBe(true);
-  await colors(lastWindow);
-  assert.deepEqual(await backend('profiles.get', { id: profile.id }), profile, 'Opening and moving do not modify the profile or its revision.');
-  await main.evaluate(id => gale.panels.close(id), view.viewId);
-  await new Promise(resolve => setTimeout(resolve, 1000));
-  assert.equal((await backend('find', { owner: profile.id })).id, original.id);
-  const backgroundSession = (await backend('runtime.state', {})).sessions.find(session => session.id === original.id);
-  assert.equal(backgroundSession.profile.openMode, 'sidebar');
-  await main.evaluate(({ id, location }) => gale.plugins.invoke('rdp', 'host.openView', { instanceId: id, location, title: 'Handoff verification' }), { id: profile.id, location: backgroundSession.profile.openMode });
-  await colors(main);
-  await expect(frameIn(main).getByRole('button', { name: 'Local input locked — click to unlock', pressed: true })).toBeVisible();
-  assert.equal((await backend('find', { owner: profile.id })).id, original.id);
-  phase = 'move-after-profile-deletion';
-  const activeProfile = (await backend('profiles.list', {})).find(item => item.id === profile.id);
-  await assert.rejects(backend('profiles.delete', { id: profile.id, revision: activeProfile.revision }), /RDP_PROFILE_ACTIVE/);
-  const profileFile = join(directory, 'data-profile/plugins_data/rdp/profiles.json');
-  const external = JSON.parse(await readFile(profileFile, 'utf8'));
-  external.profiles = external.profiles.filter(item => item.id !== profile.id);
-  await writeFile(profileFile, JSON.stringify(external));
-  const reopened = (await main.evaluate(() => gale.panels.list())).find(item => item.content.instanceId === profile.id);
-  await main.evaluate(id => gale.panels.move(id, 'window'), reopened.viewId);
-  const movedWithoutProfile = app.context().pages().find(page => page.url().includes('panel-window.html'));
-  await colors(movedWithoutProfile);
-  assert.equal((await backend('find', { owner: profile.id })).id, original.id);
-  await movedWithoutProfile.evaluate(() => { void panelWindow.moveToSidebar(); });
-  await expect.poll(() => movedWithoutProfile.isClosed()).toBe(true);
-  await colors(main);
-  assert.equal((await backend('find', { owner: profile.id })).id, original.id);
-  phase = 'disconnect';
-  await frameIn(main).locator('#disconnect').click();
-  await expect.poll(() => backend('find', { owner: profile.id })).toBe(null);
-  await main.evaluate(id => gale.panels.close(id), reopened.viewId);
-  phase = 'foreground-close';
-  const foreground = await backend('profiles.save', { ...config, name: 'Foreground close verification', passwordAction: 'set' });
-  await backend('profiles.launch', { id: foreground.id, revision: foreground.revision });
-  await main.evaluate(id => gale.plugins.invoke('rdp', 'host.openView', { instanceId: id, location: 'sidebar' }), foreground.id);
-  await expect.poll(() => !!frameIn(main)).toBe(true);
-  await expect(frameIn(main).locator('#status')).toHaveText('Connected', { timeout: 40000 });
-  const foregroundResource = await backend('find', { owner: foreground.id });
-  await frameIn(main).evaluate(() => { void anas.moveView('window'); });
-  await expect.poll(() => app.context().pages().some(page => page.url().includes('panel-window.html'))).toBe(true);
-  const foregroundWindow = app.context().pages().find(page => page.url().includes('panel-window.html'));
-  await expect.poll(() => !!frameIn(foregroundWindow)).toBe(true);
-  await colors(foregroundWindow);
-  assert.equal((await backend('find', { owner: foreground.id })).id, foregroundResource.id, 'Moving a desktop must preserve its connection.');
-  await (await app.browserWindow(foregroundWindow)).evaluate(window => window.close());
-  await expect.poll(() => foregroundWindow.isClosed()).toBe(true);
-  assert.equal((await backend('find', { owner: foreground.id })).id, foregroundResource.id);
-  await backend('server.close', { profile_id: foreground.id });
   phase = 'model-tools-without-page';
   const toolSession = await backend('create', { ...config, owner: 'model-tool-test', trustedSha256: pin });
   await expect.poll(() => backend('status', { owner: 'model-tool-test', id: toolSession.id }).then(value => value.state), { timeout: 40000 }).toBe('connected');
@@ -286,7 +293,7 @@ module.exports.tools.input = async (params, context) => {
     join(directory, 'data-profile/tmp/anas-plugin-rdp'));
   assert.equal(await backend('find', { owner: 'model-tool-test' }), null, 'The model disconnect tool must terminate the same resource.');
   console.log('RDP model tools passed: no-page queries, native screenshot in model request and ordinary history, explicit disconnect, saved-profile connection reuse across completed turns and subsequent input.');
-  console.log('Host + RDP passed: round-trip moves, background close and same-session resume, deleted-profile handoff, explicit disconnect, and window close preserving a live RDP connection.');
+  if (!toolsOnly) console.log('Host + RDP passed: round-trip moves, background close and same-session resume, deleted-profile handoff, explicit disconnect, and window close preserving a live RDP connection.');
 } catch (error) {
   let message = String(error?.stack ?? error);
   for (const value of [config.host, config.username, config.password]) if (value) message = message.split(value).join('[redacted]');

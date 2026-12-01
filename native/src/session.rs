@@ -439,7 +439,7 @@ pub async fn run() -> anyhow::Result<()> {
                 let (_, gesture) = timed_input.as_mut().expect("pending input");
                 // Old UI releases must enter the queue before subsequent tool input.
                 let outcome = owner.release_detached(&input).and_then(|()| gesture.advance(&input, Instant::now()));
-                if outcome.is_ok() {
+                if outcome.is_ok() && gesture.sent_input() {
                     let position = gesture.position();
                     if let Some(position) = position { owner.position = position; }
                     publish(&state, |snapshot| {
@@ -574,6 +574,9 @@ pub async fn run() -> anyhow::Result<()> {
                             let now = Instant::now();
                             timed_input = Some((request.clone(), super::input::TimedInput::new(batch, interval, now, now + remaining)));
                             return Ok(None);
+                        }
+                        if batch.events.is_empty() {
+                            return Ok(Some(json!({"accepted":true,"epoch":owner.epoch,"input_revision":state.borrow().input_revision})));
                         }
                         // Flush an earlier page's releases first; never track tool-held keys.
                         owner.release_detached(&input)?;

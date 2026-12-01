@@ -20,6 +20,9 @@ pub const INPUT_TIMEOUT_MS: u64 = 300_000;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    Delay {
+        ms: u64,
+    },
     Text {
         text: String,
     },
@@ -143,10 +146,21 @@ pub fn batch(value: &Value, width: u32, height: u32) -> anyhow::Result<Batch> {
     }
     let mut events = Events::new();
     let mut steps = Vec::new();
+    let mut after_delay = false;
     for value in actions {
         let action: Action = serde_json::from_value(value.clone())
             .map_err(|_| anyhow::anyhow!("invalid action fields"))?;
+        // Explicit delays replace the automatic gaps on both sides, including zero.
+        let action_wait = after_delay.then_some(0);
+        after_delay = matches!(action, Action::Delay { .. });
         let (x, y, bits, wheel) = match action {
+            Action::Delay { ms } => {
+                if ms > INPUT_TIMEOUT_MS {
+                    bail!("delay exceeds the execution limit");
+                }
+                push_step(&mut events, &mut steps, [], Some(ms));
+                continue;
+            }
             Action::Text { text } => {
                 if text.is_empty() || text.chars().count() > 4096 {
                     bail!("expected 1 to 4096 text characters");
@@ -171,7 +185,7 @@ pub fn batch(value: &Value, width: u32, height: u32) -> anyhow::Result<Batch> {
                         &mut steps,
                         unicode,
                         if index == 0 {
-                            None
+                            action_wait
                         } else {
                             Some(TEXT_CHUNK_WAIT_MS)
                         },
@@ -184,7 +198,12 @@ pub fn batch(value: &Value, width: u32, height: u32) -> anyhow::Result<Batch> {
             }
             Action::Press { key: name } => {
                 let (code, extended) = named_key(&name)?;
-                push_step(&mut events, &mut steps, [key(code, extended, true)], None);
+                push_step(
+                    &mut events,
+                    &mut steps,
+                    [key(code, extended, true)],
+                    action_wait,
+                );
                 push_step(
                     &mut events,
                     &mut steps,
@@ -211,7 +230,7 @@ pub fn batch(value: &Value, width: u32, height: u32) -> anyhow::Result<Batch> {
                     &mut steps,
                     keys.iter()
                         .map(|&(code, extended)| key(code, extended, true)),
-                    None,
+                    action_wait,
                 );
                 push_step(
                     &mut events,
@@ -231,7 +250,12 @@ pub fn batch(value: &Value, width: u32, height: u32) -> anyhow::Result<Batch> {
                 if code == 0 || code > 127 {
                     bail!("invalid scan code");
                 }
-                push_step(&mut events, &mut steps, [key(code, extended, down)], None);
+                push_step(
+                    &mut events,
+                    &mut steps,
+                    [key(code, extended, down)],
+                    action_wait,
+                );
                 continue;
             }
             Action::Move { x, y } => (x, y, 0x0800, 0),
@@ -253,7 +277,12 @@ pub fn batch(value: &Value, width: u32, height: u32) -> anyhow::Result<Batch> {
         if u32::from(x) >= width || u32::from(y) >= height {
             bail!("position outside desktop");
         }
-        push_step(&mut events, &mut steps, [mouse(x, y, bits, wheel)], None);
+        push_step(
+            &mut events,
+            &mut steps,
+            [mouse(x, y, bits, wheel)],
+            action_wait,
+        );
     }
     let position = mouse_position(&events);
     let animate_cursor = ends_with_mouse_move(&events);
@@ -296,8 +325,13 @@ impl Batch {
     pub fn duration(&self, interval: Duration) -> Duration {
         self.steps
             .iter()
-            .skip(1)
-            .map(|step| step.wait_ms.map_or(interval, Duration::from_millis))
+            .enumerate()
+            .map(|(index, step)| {
+                step.wait_ms.map_or(
+                    if index == 0 { Duration::ZERO } else { interval },
+                    Duration::from_millis,
+                )
+            })
             .sum()
     }
 }
@@ -310,20 +344,28 @@ pub struct TimedInput {
     pub deadline: Instant,
     step_position: Option<(u16, u16)>,
     step_animate_cursor: bool,
+    sent_input: bool,
 }
 impl TimedInput {
     pub fn new(batch: Batch, interval: Duration, now: Instant, deadline: Instant) -> Self {
+        let initial_wait = batch
+            .steps
+            .first()
+            .and_then(|step| step.wait_ms)
+            .unwrap_or(0);
         Self {
             batch,
             interval,
             next: 0,
-            next_at: now,
+            next_at: now + Duration::from_millis(initial_wait),
             deadline,
             step_position: None,
             step_animate_cursor: false,
+            sent_input: false,
         }
     }
     pub fn advance(&mut self, input: &RdpInputSender, now: Instant) -> anyhow::Result<bool> {
+        self.sent_input = false;
         if self.next == self.batch.steps.len() {
             return Ok(true);
         }
@@ -344,6 +386,7 @@ impl TimedInput {
             input
                 .try_send(RdpInputEvent::FastPath(events.clone()))
                 .map_err(|_| anyhow::anyhow!("RDP_INPUT_UNAVAILABLE"))?;
+            self.sent_input = true;
         }
         self.step_position = mouse_position(&events);
         self.step_animate_cursor = ends_with_mouse_move(&events);
@@ -356,6 +399,9 @@ impl TimedInput {
     }
     pub fn position(&self) -> Option<(u16, u16)> {
         self.step_position
+    }
+    pub fn sent_input(&self) -> bool {
+        self.sent_input
     }
     pub fn animate_cursor(&self) -> bool {
         self.step_animate_cursor
@@ -370,6 +416,121 @@ mod tests {
             panic!("unexpected input")
         };
         events
+    }
+    #[test]
+    fn explicit_delays_honor_edges_and_replace_automatic_gaps_without_input() {
+        let prepared = batch(
+            &json!([
+                {"type":"delay","ms":100},
+                {"type":"key","code":29,"down":true},
+                {"type":"delay","ms":2000},
+                {"type":"delay","ms":0},
+                {"type":"key","code":29,"down":false},
+                {"type":"delay","ms":30},
+                {"type":"delay","ms":20}
+            ]),
+            100,
+            80,
+        )
+        .unwrap();
+        let interval = Duration::from_millis(1000);
+        assert_eq!(prepared.duration(interval), Duration::from_millis(2150));
+        let now = Instant::now();
+        let mut gesture = TimedInput::new(prepared, interval, now, now + Duration::from_secs(3));
+        let (sender, mut receiver) = RdpInputSender::channel(1);
+        assert!(!gesture.advance(&sender, now).unwrap());
+        assert!(!gesture.sent_input());
+        assert!(receiver.try_recv().is_err());
+        let mut observed = Vec::new();
+        loop {
+            let tick = gesture.next_at;
+            let done = gesture.advance(&sender, tick).unwrap();
+            if gesture.sent_input() {
+                observed.push((tick.duration_since(now).as_millis(), queued(&mut receiver)));
+            } else {
+                assert!(receiver.try_recv().is_err());
+                assert_eq!(gesture.position(), None);
+            }
+            if done {
+                assert_eq!(tick.duration_since(now), Duration::from_millis(2150));
+                break;
+            }
+        }
+        assert_eq!(observed.len(), 2);
+        assert_eq!(observed[0].0, 100);
+        assert_eq!(&observed[0].1[..], &[key(29, false, true)]);
+        assert_eq!(observed[1].0, 2100);
+        assert_eq!(&observed[1].1[..], &[key(29, false, false)]);
+    }
+    #[test]
+    fn delays_preserve_internal_holds_text_settling_and_other_action_gaps() {
+        let prepared = batch(
+            &json!([
+                {"type":"press","key":"SHIFT"}, {"type":"delay","ms":200},
+                {"type":"text","text":"a"}, {"type":"move","x":1,"y":2}
+            ]),
+            100,
+            80,
+        )
+        .unwrap();
+        let interval = Duration::from_millis(80);
+        assert_eq!(prepared.duration(interval), Duration::from_millis(380));
+        let now = Instant::now();
+        let mut gesture = TimedInput::new(prepared, interval, now, now + Duration::from_secs(1));
+        let (sender, mut receiver) = RdpInputSender::channel(1);
+        let mut times = Vec::new();
+        loop {
+            let tick = gesture.next_at;
+            let done = gesture.advance(&sender, tick).unwrap();
+            if gesture.sent_input() {
+                times.push(tick.duration_since(now).as_millis());
+                queued(&mut receiver);
+            } else {
+                assert!(receiver.try_recv().is_err());
+            }
+            if done {
+                break;
+            }
+        }
+        assert_eq!(times, [0, 50, 250, 380]);
+    }
+    #[test]
+    fn delay_validation_and_wait_only_sequences() {
+        for action in [
+            json!({"type":"delay","ms":-1}),
+            json!({"type":"delay","ms":1.5}),
+            json!({"type":"delay","ms":"5"}),
+            json!({"type":"delay"}),
+            json!({"type":"delay","ms":300001}),
+            json!({"type":"delay","ms":1,"extra":true}),
+        ] {
+            assert!(
+                batch(
+                    &json!([{"type":"key","code":29,"down":true}, action]),
+                    100,
+                    80
+                )
+                .is_err()
+            );
+        }
+        let zero = batch(&json!([{"type":"delay","ms":0}]), 100, 80).unwrap();
+        assert!(zero.events.is_empty());
+        assert_eq!(zero.duration(Duration::from_secs(1)), Duration::ZERO);
+        let prepared = batch(&json!([{"type":"delay","ms":300000}]), 100, 80).unwrap();
+        assert!(prepared.events.is_empty());
+        assert_eq!(prepared.duration(Duration::ZERO), Duration::from_secs(300));
+        let now = Instant::now();
+        let mut gesture =
+            TimedInput::new(prepared, Duration::ZERO, now, now + Duration::from_secs(1));
+        let (sender, mut receiver) = RdpInputSender::channel(1);
+        assert_eq!(
+            gesture
+                .advance(&sender, now + Duration::from_secs(1))
+                .unwrap_err()
+                .to_string(),
+            "RDP_INPUT_TIMEOUT"
+        );
+        assert!(receiver.try_recv().is_err());
     }
     #[test]
     fn cursor_animation_hint_preserves_exact_mouse_events_and_action_timing() {
