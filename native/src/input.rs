@@ -314,7 +314,7 @@ fn ends_with_mouse_move(events: &[FastPathInputEvent]) -> bool {
 impl Batch {
     pub fn interval(&self, value: Option<&Value>) -> anyhow::Result<Duration> {
         let millis = match value {
-            None => 50,
+            None => 100,
             Some(value) => value.as_u64().context("invalid interval")?,
         };
         if millis > 1000 {
@@ -945,7 +945,7 @@ mod tests {
             80,
         )
         .unwrap();
-        assert_eq!(pair.interval(None).unwrap(), Duration::from_millis(50));
+        assert_eq!(pair.interval(None).unwrap(), Duration::from_millis(100));
         assert_eq!(pair.interval(Some(&json!(0))).unwrap(), Duration::ZERO);
         assert_eq!(
             pair.interval(Some(&json!(80))).unwrap(),

@@ -692,7 +692,7 @@ export const tools = {
       if (action?.type === 'text' && (typeof action.text !== 'string' || !action.text.length ||
         Array.from(action.text).length > 4096 || /[\uD800-\uDFFF]/u.test(action.text))) throw new Error('RDP_INVALID_INPUT');
     }
-    const interval = input.interval_ms === undefined ? 50 : input.interval_ms;
+    const interval = input.interval_ms === undefined ? 100 : input.interval_ms;
     if (typeof interval !== 'number' || !Number.isInteger(interval) || interval < 0 || interval > 1000) throw new Error('RDP_INVALID_INPUT');
     const screenshotDelay = input.screenshot_delay_ms === undefined ? 500 : input.screenshot_delay_ms;
     if (typeof screenshotDelay !== 'number' || !Number.isInteger(screenshotDelay) || screenshotDelay < 0 || screenshotDelay > 5000) throw new Error('RDP_INVALID_INPUT');

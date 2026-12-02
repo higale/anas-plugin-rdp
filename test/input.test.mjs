@@ -139,3 +139,11 @@ test('capture timeout and errors preserve successful input; input failure takes 
   const count = f.commands.length;
   t.mock.timers.tick(5000); await flush(); assert.equal(f.commands.length, count);
 });
+
+for (const interval of [undefined, 0, 50, 1000]) test(`input interval defaults to 100 ms and preserves explicit ${interval}`, async t => {
+  const f = await fixture(t);
+  const pending = f.input({ screenshot_delay_ms: 0, ...(interval === undefined ? {} : { interval_ms: interval }) });
+  assert.equal(f.commands[0].interval_ms, interval ?? 100);
+  f.reply(f.commands[0], { accepted: true, input_revision: 7 });
+  await pending;
+});
