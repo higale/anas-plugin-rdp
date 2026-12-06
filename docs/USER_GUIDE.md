@@ -16,7 +16,7 @@ macOS 鼠标移出再进入后的双光标修复，需要 Anas 5.2.12 或更新�
 
 `input` 默认在整组动作完成入队并收到回执后等待 500 ms，返回输入回执及带光标的截图；`screenshot_delay_ms: 0` 关闭截图，1～5000 指定等待毫秒，负数无效。截图不自动保存，失败或等待取消返回 `screenshot_error` 并保留已确认的输入回执，不应因此重放输入。`{"type":"delay","ms":2000}` 在动作序列指定位置等待，范围 0～300000 ms，前后不叠加 `interval_ms`；首尾与连续 delay 均生效。相邻普通输入动作仍使用默认间隔。所有动作、内部节奏、显式等待及截图共用 300 秒期限，派发前为截图等待预留预算；计划无法在预算内完成时拒绝整组输入。延时和截图均不证明远端应用完成。
 
-随包 `remote-desktop` Skill 说明查询、截图、操作、再观察流程，选择其依赖工具后可使用。
+随包 `remote-desktop` Skill 说明查询、截图、操作、再观察流程。技能和工具独立配置，按实际任务选择需要启用的工具。
 
 1. 在 Anas「设置 → 插件」选择插件 ZIP，或完整解压目录中的 `PLUGIN.json`。
 2. 从顶部插件菜单进入首页，默认在侧边栏显示服务器列表。在 Anas「设置 → 插件」选中 RDP 后，「首页打开位置」自动保存，下次打开生效；顶部入口遵循该设置。点击顶部「＋」新建服务器配置，填写名称、地址、端口、用户名和可选域，在「远程桌面打开位置」选择「侧边栏」或「独立窗口」。保存后返回列表，取消丢弃修改；单击条目选中，双击启动服务器；悬停或键盘聚焦一行也可「启动」「编辑」，不可编辑时隐藏「编辑」按钮。顶部「−」确认删除选中项，「↑／↓」移动选中项并自动保存顺序；右键条目可选择「侧边栏启动」「独立窗口启动」（运行中则为对应位置恢复桌面），以及编辑、复制、上移、下移或删除；编辑页仅保留保存和取消。
@@ -74,7 +74,7 @@ Connections use saved passwords and existing certificate trust; missing password
 
 `input` waits 500 ms after the entire sequence has been queued and acknowledged, then returns its input receipt and a screenshot with the cursor by default. `screenshot_delay_ms: 0` disables capture; 1–5000 selects the wait in milliseconds, and negative values are invalid. Images are not automatically saved. Capture failure or observation cancellation returns `screenshot_error` alongside the confirmed input receipt; never replay input to recover an image. `{"type":"delay","ms":2000}` waits at that point in the sequence (0–300000 ms), with no additional `interval_ms` on either side. Leading, trailing and consecutive delays are honored. Adjacent ordinary input actions still use the default interval. All actions, internal pacing, explicit waits and the screenshot share the 300-second deadline; the screenshot wait is reserved before dispatch, and sequences that cannot fit are rejected before input. Waiting and screenshots do not prove remote application completion.
 
-The bundled `remote-desktop` Skill describes querying, observing, acting and observing again; enable its tool dependencies to use it.
+The bundled `remote-desktop` Skill describes querying, observing, acting and observing again. Configure the skill and tools independently, enabling the tools needed for the task.
 
 1. In Anas Settings → Plugins, select the ZIP or `PLUGIN.json` in the complete extracted folder.
 2. Open the home page from the top plugin menu; it defaults to a server list in the sidebar. In Anas Settings → Plugins, select RDP; “Home page opens in” saves automatically and applies to the top menu on the next opening. Use the top + button to create a server profile with a name, address, port, username, optional domain, and Sidebar or Window under “Remote desktop opens in”. Save returns to the list; Cancel discards edits. Single-click a row to select it; double-click to start the server. Hover or focus a row to reveal Start and Edit; Edit is hidden when unavailable. The top − button confirms deletion; ↑ and ↓ move the selected server and save its order. Right-click a row to start in the sidebar or a window (or resume there when running), edit, copy, move up/down, or delete. The edit form only provides Save and Cancel.

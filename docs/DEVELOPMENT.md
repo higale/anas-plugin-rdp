@@ -2,6 +2,8 @@
 
 ## 边界与依赖
 
+插件 API 保持 2。技能清单只声明 ID 和路径，不声明工具依赖；技能正文直接使用 `plugin__rdp__*` 实际调用名称。技能用途和工具开关独立，由用户选择所需工具。
+
 宿主提供普通窗口、隔离 iframe、稳定面板身份和异步交接；不理解 RDP。插件仅使用公开 `window.anas` 接口，最低要求 Anas 5.2.12（插件 API 2）。依赖标题栏 `items` 菜单及 `separatorBefore` 分组、`onViewChanged.activity/windowMode/windowPlacement/viewport` 通知、准备阶段 `resizeWindow`、`resizeWindow.maximumSize` 内容尺寸上限与激活后显示窗口、包内图标、后台 `host.onViewsChanged` 活动订阅、`host.closeView` 指定实例关闭及 `tempDirectory` 临时目录。使用 API 2 页面交接与指定实例移动，无 API 1 兼容分支。
 
 IronRDP 固定为 `2c08bda7c5f9ad490e01f123b3be5521cf3c6e9d`。`native/src/session.rs` 复用其 `RdpClient`；连接、认证、协议、解码及完整桌面画面均在原生进程。前端 `src/ui/desktop.ts` 仅绘制 canvas 并发送输入。页面重建与交接不停止 RDP 引擎；实际关闭桌面仅释放展示，连接保留在后台；不自动重连已结束的连接。

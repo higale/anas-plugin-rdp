@@ -31,7 +31,7 @@ if (component !== 'native') {
   cpSync(resolve(root, 'lang'), resolve(out, 'lang'), { recursive: true });
   cpSync(resolve(root, 'skills'), resolve(out, 'skills'), { recursive: true });
   cpSync(resolve(root, 'assets'), resolve(out, 'assets'), { recursive: true });
-  writeFileSync(resolve(out, 'PLUGIN.json'), JSON.stringify({ version: 0, id: 'rdp', name: 'Remote Desktop', icon: 'assets/remote-desktop.svg', lang: 'lang', home: { default_location: 'sidebar', locations: ['sidebar', 'window'] }, plugin_version: version, api_version: 2, platforms: component === 'web' ? ['win32', 'darwin'] : [process.platform], ui: 'index.html', backend: 'backend.cjs', tools, skills: [{ id: 'remote-desktop', path: 'skills/remote-desktop/SKILL.md', tools: ['list', 'control', 'screenshot', 'input'] }] }, null, 2) + '\n');
+  writeFileSync(resolve(out, 'PLUGIN.json'), JSON.stringify({ version: 0, id: 'rdp', name: 'Remote Desktop', icon: 'assets/remote-desktop.svg', lang: 'lang', home: { default_location: 'sidebar', locations: ['sidebar', 'window'] }, plugin_version: version, api_version: 2, platforms: component === 'web' ? ['win32', 'darwin'] : [process.platform], ui: 'index.html', backend: 'backend.cjs', tools, skills: [{ id: 'remote-desktop', path: 'skills/remote-desktop/SKILL.md' }] }, null, 2) + '\n');
 }
 if (component !== 'web') {
   const binary = `anas-rdp-session${process.platform === 'win32' ? '.exe' : ''}`;

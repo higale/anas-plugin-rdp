@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
-import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 const host = resolve('../Anas');
@@ -41,7 +41,7 @@ async function openHome() {
   if (await page.locator('[data-settings-tab="plugins"]').isVisible()) {
     await page.getByRole('button', { name: 'Back to app', exact: true }).click();
   }
-  await page.getByRole('button', { name: 'Plugins', exact: true }).click();
+  await page.getByRole('button', { name: 'Workspace menu', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: 'Remote Desktop', exact: true }).locator('img')).toHaveAttribute('src', /assets\/remote-desktop.svg$/);
   await page.getByRole('menuitem', { name: 'Remote Desktop', exact: true }).click();
   // An existing home keeps its placement even when the saved preference changes.
@@ -72,7 +72,7 @@ async function install() {
   await page.evaluate(() => window.gale.plugins.install());
 }
 async function storedLocation() {
-  const saved = await readFile(join(data, 'plugins_data/rdp/state.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+  const saved = await readFile(join(data, 'db/plugins/rdp/state.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return null; throw error; });
   return saved === null ? null : JSON.parse(saved).values.home_open_location;
 }
 try {
@@ -81,6 +81,22 @@ try {
   await page.reload();
   await page.locator('[data-agent-composer-input]').waitFor();
   await install();
+  const independentSkill = await page.evaluate(async () => {
+    const api = window.gale;
+    const plugin = (await api.plugins.list()).find(item => item.id === 'rdp');
+    const tools = plugin.manifest.tools.map(tool => tool.id);
+    await api.plugins.setCapabilityEnabled('rdp', 'tool', tools, false);
+    const skill = (await api.skills.get()).skills.find(item => item.name === 'remote-desktop');
+    const invocation = await api.skills.invoke('default-workspace', 'remote-desktop', undefined, 'Inspect the desktop');
+    await api.plugins.setCapabilityEnabled('rdp', 'tool', tools, true);
+    return { apiVersion: plugin.manifest.apiVersion, skill, invocation };
+  });
+  assert.equal(independentSkill.apiVersion, 2);
+  assert.equal(independentSkill.skill.modelAvailable, true);
+  assert.equal(independentSkill.skill.userAvailable, true);
+  assert.equal(independentSkill.invocation.errorCode, undefined);
+  assert.ok(independentSkill.invocation.promptText.includes('plugin__rdp__control'));
+  results.push('API 2 skill discovery and shortcuts remain available when all plugin tools are disabled');
   await openHome();
   let frame = await pluginPage(application, 'rdp');
   await expect(frame.locator('#new')).toBeEnabled({ timeout: 20000 });
@@ -252,7 +268,7 @@ try {
   await connection.locator('body').screenshot({ path: join(directory, 'connection-header-window.png') });
   const identity = await connection.evaluate(() => anas.getContext().then(context => context.pageId));
   const connectionId = (await connection.evaluate(() => anas.getInfo())).view.instanceId;
-  const profileFile = join(data, 'plugins_data/rdp/profiles.json');
+  const profileFile = join(data, 'db/plugins/rdp/profiles.json');
   const beforeMoves = await readFile(profileFile, 'utf8');
   await (await pluginWindow(application, connection)).getByRole('button', { name: 'Move to side panel', exact: true }).click();
   connection = await pluginPage(application, 'rdp', connectionId, 'sidebar');
@@ -301,7 +317,8 @@ try {
   await expect(page.getByRole('tab', { name: 'Updated server', exact: true }).locator('img')).toHaveAttribute('src', /assets\/desktop.svg$/);
   await expect(updatedConnection.locator('#status')).toHaveText('Enter a password, then connect', {timeout:20000});
   await expect(updatedConnection.locator('header #disconnect')).toBeVisible();
-  assert.ok(await updatedConnection.locator('header').evaluate(header => Math.abs(header.getBoundingClientRect().right - header.querySelector('#disconnect').getBoundingClientRect().right) < 1));
+  await expect(updatedConnection.locator('header #move-window')).toBeVisible();
+  assert.ok(await updatedConnection.locator('header').evaluate(header => Math.abs(header.getBoundingClientRect().right - header.querySelector('#move-window').getBoundingClientRect().right) < 1));
   await expect(updatedConnection.locator('#manage, #hint')).toHaveCount(0);
   await updatedConnection.locator('body').screenshot({ path: join(directory, 'connection-header-sidebar.png') });
   assert.equal(await windowCount(application), 2, 'One profile owns one page across placements');
@@ -361,7 +378,7 @@ try {
   await page.screenshot({ path: join(directory, 'uninstall-delete-data.png') });
   await dialog.getByRole('button', { name: 'Confirm', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.gale.plugins.list())).toEqual([]);
-  await assert.rejects(stat(join(data, 'plugins_data/rdp')), { code: 'ENOENT' });
+  await assert.rejects(stat(join(data, 'db/plugins/rdp')), { code: 'ENOENT' });
   await install();
   assert.deepEqual(await page.evaluate(() => window.gale.plugins.invoke('rdp', 'backend.call', { method: 'profiles.list', params: {} })), []);
   results.push('The setting lives in host plugin settings; uninstall keeps data by default and deletes profiles plus preferences only when explicitly checked');
@@ -390,7 +407,7 @@ try {
     const saved = await active.evaluate(id => anas.backend.call('profiles.get', { id }), profile.id);
     assert.equal(saved.hasPassword, true);
     assert.equal(await active.evaluate(profile => anas.backend.call('profiles.password', profile), saved), 'synthetic-save-password');
-    assert.equal((await readFile(join(data, 'plugins_data/rdp/profiles.json'), 'utf8')).includes('synthetic-save-password'), false);
+    assert.equal((await readFile(join(data, 'db/plugins/rdp/profiles.json'), 'utf8')).includes('synthetic-save-password'), false);
     await openHome();
     const manager = await pluginPage(application, 'rdp');
     const row = manager.locator('#profiles li').filter({ hasText: 'Toolbar fixture' });
@@ -446,7 +463,12 @@ try {
     finalShell = await pluginWindow(application, active);
     assert.deepEqual(await active.evaluate(id => anas.backend.call('profiles.get', { id }), profile.id), saved);
     const latestProfile = await active.evaluate(id => anas.backend.call('profiles.get', { id }), profile.id);
-    await active.evaluate(profile => anas.backend.call('profiles.delete', profile), latestProfile);
+    await assert.rejects(active.evaluate(profile => anas.backend.call('profiles.delete', profile), latestProfile), /RDP_PROFILE_OPEN/);
+    // Only an external file change can remove a profile while its desktop is open.
+    const externalProfiles = JSON.parse(await readFile(profileFile, 'utf8'));
+    externalProfiles.profiles = externalProfiles.profiles.filter(item => item.id !== profile.id);
+    await writeFile(`${profileFile}.test`, JSON.stringify(externalProfiles));
+    await rename(`${profileFile}.test`, profileFile);
     await active.locator('#connect').click();
     await expect(active.locator('#error')).toContainText('deleted');
     await expect(active.locator('#session-remember-password')).toBeDisabled();
