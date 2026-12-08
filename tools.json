@@ -324,9 +324,7 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "press"
-                    ]
+                    "const": "press"
                   },
                   "key": {
                     "type": "string",
@@ -346,9 +344,7 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "hotkey"
-                    ]
+                    "const": "hotkey"
                   },
                   "keys": {
                     "type": "array",
