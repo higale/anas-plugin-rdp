@@ -373,6 +373,33 @@ test('Start without a saved password prompts without creating a helper', async t
   assert.equal(ui.calls.some(call => call.method === 'create'), false);
 });
 
+for (const moveDuringLaunch of [false, true]) test(`a delayed Start preserves the credential draft${moveDuringLaunch ? ' during handoff' : ''}`, async t => {
+  const launch = deferred();
+  let pending = false, consumed = false;
+  const source = await fixture(t, { location: 'window', launch: profile => {
+    if (!pending) return null;
+    pending = false; consumed = true;
+    return launch.promise.then(() => profile);
+  } });
+  // server.open publishes its launch after the page is already interactive.
+  source.element('session-password').value = 'unsaved-password';
+  source.element('session-remember-password').checked = true;
+  pending = true;
+  source.window.dispatchEvent(new source.window.Event('focus'));
+  await until(() => consumed);
+  const transfer = moveDuringLaunch ? source.lifecycle().prepare({ signal: new source.window.AbortController().signal }) : undefined;
+  launch.resolve();
+  if (!transfer) await until(() => source.element('status').textContent === 'Enter a password, then connect');
+  const restore = await (transfer ?? source.lifecycle().prepare({ signal: new source.window.AbortController().signal }));
+  const sidebar = await fixture(t, { location: 'sidebar', restore });
+  const returned = await fixture(t, { location: 'window', restore: await sidebar.lifecycle().prepare({ signal: new sidebar.window.AbortController().signal }) });
+  for (const ui of [source, sidebar, returned]) {
+    assert.equal(ui.element('session-password').value, 'unsaved-password');
+    assert.equal(ui.element('session-remember-password').checked, true);
+    assert.equal(ui.calls.some(call => ['create', 'profiles.save', 'profiles.savePassword'].includes(call.method)), false);
+  }
+});
+
 test('the header disconnect action stops the current session', async t => {
   const ui = await fixture(t);
   assert.equal(ui.element('manage'), null);

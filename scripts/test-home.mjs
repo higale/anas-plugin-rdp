@@ -72,8 +72,8 @@ async function install() {
   await page.evaluate(() => window.gale.plugins.install());
 }
 async function storedLocation() {
-  const saved = await readFile(join(data, 'db/plugins/rdp/state.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-  return saved === null ? null : JSON.parse(saved).values.home_open_location;
+  const saved = await readFile(join(data, 'config/plugins.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+  return saved === null ? null : JSON.parse(saved).plugins.find(plugin => plugin.id === 'rdp')?.home_open_location ?? null;
 }
 try {
   await launch();
@@ -266,12 +266,16 @@ try {
   await expect.poll(() => connection.locator('#connect').evaluate(button => button.getBoundingClientRect().height), { timeout:10000 }).toBe(32);
   await expect(connection.locator('#manage, #hint')).toHaveCount(0);
   await connection.locator('body').screenshot({ path: join(directory, 'connection-header-window.png') });
+  await expect(connection.locator('#session-password')).toHaveValue('temporary-handoff');
+  await expect(connection.locator('#session-remember-password')).toBeChecked();
   const identity = await connection.evaluate(() => anas.getContext().then(context => context.pageId));
   const connectionId = (await connection.evaluate(() => anas.getInfo())).view.instanceId;
   const profileFile = join(data, 'db/plugins/rdp/profiles.json');
   const beforeMoves = await readFile(profileFile, 'utf8');
   await (await pluginWindow(application, connection)).getByRole('button', { name: 'Move to side panel', exact: true }).click();
   connection = await pluginPage(application, 'rdp', connectionId, 'sidebar');
+  await expect(connection.locator('#session-password')).toHaveValue('temporary-handoff');
+  await expect(connection.locator('#session-remember-password')).toBeChecked();
   assert.equal(await connection.evaluate(id => anas.backend.call('profiles.get', { id }).then(profile => profile.openMode), connectionId), 'window');
   assert.equal(await readFile(profileFile, 'utf8'), beforeMoves);
   await expect.poll(() => windowCount(application)).toBe(2);
@@ -362,7 +366,7 @@ try {
   await expect.poll(() => windowCount(application)).toBe(2);
   await expect((await pluginPage(application, 'rdp', 'main', 'window')).locator('#new')).toBeEnabled({ timeout: 20000 });
   assert.equal(await storedLocation(), 'window');
-  results.push('The preference survives restart and reinstall in plugin data; disabling closes home views and blocks reopening');
+  results.push('The preference survives restart and reinstall in host configuration; disabling closes home views and blocks reopening');
   await settings();
   await page.getByRole('button', { name: 'Uninstall plugin', exact: true }).click();
   let dialog = page.getByRole('alertdialog');

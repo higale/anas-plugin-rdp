@@ -1228,8 +1228,8 @@ async function checkLaunch() {
     passwordPrompt = !profile.hasPassword;
     pendingTrust = undefined; element('trust').hidden = true;
     errorKey = undefined; element('error').hidden = true;
-    input('session-password').value = '';
-    input('session-remember-password').checked = false;
+    // server.open can publish this request after the page becomes interactive.
+    // Keep its credential draft, including one restored by a page handoff.
     translate();
     if (profile.hasPassword) void connect();
     else { status('status.password_required'); input('session-password').focus(); }
